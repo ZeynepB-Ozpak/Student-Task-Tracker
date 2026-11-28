@@ -13,7 +13,7 @@ def load_tasks():
         return []
 
     if not isinstance(tasks, list):
-        raise ValueError("Görev dosyası bir liste içermeli.")
+        raise ValueError("The task file must contain a list.")
 
     return tasks
 

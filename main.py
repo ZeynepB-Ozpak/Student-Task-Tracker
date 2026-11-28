@@ -2,6 +2,9 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from copy import deepcopy
 from datetime import date
+import re
+from pathlib import Path
+from PIL import Image, ImageTk
 
 from storage import load_tasks, save_tasks
 from task_manager import TaskManager
@@ -32,12 +35,18 @@ class StudentTaskTracker:
         self.window.title("QUADRA | Student Task Tracker")
         self.window.geometry("1180x760")
         self.window.minsize(980, 640)
+        try:
+            self.window.state("zoomed")
+        except tk.TclError:
+            self.window.attributes("-zoomed", True)
         self.window.configure(bg=self.COLORS["beige"])
 
         self.search_var = tk.StringVar()
         self.course_filter_var = tk.StringVar(value="All courses")
         self.status_var = tk.StringVar(value="All")
         self.sort_var = tk.StringVar(value="Deadline")
+        self.selected_task_ids = set()
+        self.selection_count_var = tk.StringVar(value="Selected: 0")
         self.stat_vars = {
             "total": tk.StringVar(value="0"),
             "completed": tk.StringVar(value="0"),
@@ -331,11 +340,13 @@ class StudentTaskTracker:
         table_frame.grid_rowconfigure(0, weight=1)
         table_frame.grid_columnconfigure(0, weight=1)
 
-        columns = ("title", "course", "deadline", "priority", "status")
+        columns = ("select", "title", "course", "deadline", "priority", "status")
         self.table = ttk.Treeview(
-            table_frame, columns=columns, show="headings", selectmode="browse"
+            table_frame, columns=columns, show="headings", selectmode="none"
         )
+        self.table.heading("select", text="")
         for key, label, width, anchor in (
+            ("select", "", 36, "center"),
             ("title", "Task", 155, "w"),
             ("course", "Course", 70, "w"),
             ("deadline", "Deadline", 88, "center"),
@@ -355,17 +366,21 @@ class StudentTaskTracker:
         self.table.configure(yscrollcommand=scrollbar.set)
         self.table.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
+        self.table.bind("<Button-1>", self._checkbox_click)
 
         task_actions = tk.Frame(task_card, bg=self.COLORS["cream"])
         task_actions.grid(row=2, column=0, sticky="ew", padx=12, pady=11)
         for label, command, style in (
             ("Edit", self.edit_selected, "Soft.TButton"),
-            ("Delete", self.delete_selected, "Soft.TButton"),
-            ("Complete / undo", self.toggle_selected, "Blue.TButton"),
+            ("Delete selected", self.delete_selected, "Soft.TButton"),
+            ("Complete / undo selected", self.toggle_selected, "Blue.TButton"),
         ):
             ttk.Button(task_actions, text=label, command=command, style=style).pack(
                 side="left", padx=(0, 6)
             )
+        ttk.Label(
+            task_actions, textvariable=self.selection_count_var, style="Card.TLabel"
+        ).pack(side="right", padx=(6, 2))
 
         side = tk.Frame(body, bg=self.COLORS["beige"])
         side.grid(row=0, column=1, sticky="nsew")
@@ -421,8 +436,27 @@ class StudentTaskTracker:
     def _selected_id(self):
         selection = self.table.selection()
         if not selection:
-            raise ValueError("Önce listeden bir görev seçin.")
+            raise ValueError("Select a task from the list first.")
         return int(selection[0])
+
+    def _selected_ids(self):
+        selected = [task["id"] for task in self.manager.tasks
+                    if task["id"] in self.selected_task_ids]
+        if not selected:
+            raise ValueError("Select at least one task from the list first.")
+        return selected
+
+    def _checkbox_click(self, event):
+        row_id = self.table.identify_row(event.y)
+        column = self.table.identify_column(event.x)
+        if row_id and column == "#1":
+            task_id = int(row_id)
+            if task_id in self.selected_task_ids:
+                self.selected_task_ids.remove(task_id)
+            else:
+                self.selected_task_ids.add(task_id)
+            self.refresh()
+            return "break"
 
     def _perform_action(self, action):
         previous_tasks = deepcopy(self.manager.tasks)
@@ -441,11 +475,123 @@ class StudentTaskTracker:
 
     def edit_selected(self):
         try:
-            task = self.manager.find_task(self._selected_id())
+            task_ids = self._selected_ids()
+            tasks = [self.manager.find_task(task_id) for task_id in task_ids]
         except ValueError as error:
             messagebox.showwarning("Selection", str(error), parent=self.window)
             return
-        self._task_dialog(task)
+        if len(tasks) == 1:
+            self._task_dialog(tasks[0])
+        else:
+            self._multi_edit_dialog(tasks)
+
+    def _multi_edit_dialog(self, tasks):
+        dialog = tk.Toplevel(self.window)
+        dialog.title(f"Edit {len(tasks)} tasks")
+        dialog.geometry("820x560")
+        dialog.minsize(700, 400)
+        dialog.transient(self.window)
+        dialog.grab_set()
+        dialog.configure(bg=self.COLORS["beige"])
+        tk.Label(
+            dialog,
+            text="Edit each selected task, then save all changes",
+            bg=self.COLORS["beige"], fg=self.COLORS["wine"],
+            font=("Times New Roman", 13, "bold"),
+        ).pack(anchor="w", padx=16, pady=(14, 8))
+
+        container = tk.Frame(dialog, bg=self.COLORS["beige"])
+        container.pack(fill="both", expand=True, padx=16)
+        canvas = tk.Canvas(container, bg=self.COLORS["beige"], highlightthickness=0)
+        scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+        rows_frame = tk.Frame(canvas, bg=self.COLORS["beige"])
+        rows_frame.bind(
+            "<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+        canvas_window = canvas.create_window((0, 0), window=rows_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.bind(
+            "<Configure>", lambda event: canvas.itemconfigure(canvas_window, width=event.width)
+        )
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        editors = []
+        for row_index, task in enumerate(tasks):
+            card = tk.Frame(
+                rows_frame, bg=self.COLORS["cream"], padx=10, pady=8,
+                highlightbackground=self.COLORS["border"], highlightthickness=1,
+            )
+            card.pack(fill="x", pady=(0, 8))
+            tk.Label(
+                card, text=f'Task {row_index + 1}: {task["title"]}',
+                bg=self.COLORS["cream"], fg=self.COLORS["wine"],
+                font=("Times New Roman", 10, "bold"),
+            ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 5))
+            values = {
+                "title": tk.StringVar(value=task["title"]),
+                "course": tk.StringVar(value=task["course"]),
+                "deadline": tk.StringVar(value=task["deadline"]),
+                "priority": tk.StringVar(value=task["priority"]),
+            }
+            for column, (key, label, width) in enumerate((
+                ("title", "Title", 22), ("course", "Course", 13),
+                ("deadline", "Deadline", 13), ("priority", "Priority", 11),
+            )):
+                tk.Label(
+                    card, text=label, bg=self.COLORS["cream"],
+                    fg=self.COLORS["muted"], font=("Times New Roman", 8),
+                ).grid(row=1, column=column, sticky="w", padx=(0, 6))
+                if key == "priority":
+                    widget = ttk.Combobox(
+                        card, textvariable=values[key], values=TaskManager.PRIORITIES,
+                        state="readonly", width=width,
+                    )
+                else:
+                    widget = ttk.Entry(card, textvariable=values[key], width=width)
+                widget.grid(row=2, column=column, sticky="ew", padx=(0, 6))
+                if key == "deadline":
+                    self._bind_date_autofill(widget, values[key])
+                card.grid_columnconfigure(column, weight=1)
+            editors.append((task["id"], values))
+
+        def save_all():
+            def update_tasks():
+                for task_id, values in editors:
+                    self.manager.edit_task(
+                        task_id, values["title"].get(), values["course"].get(),
+                        values["deadline"].get(), values["priority"].get(),
+                    )
+            if self._perform_action(update_tasks):
+                dialog.destroy()
+
+        ttk.Button(
+            dialog, text="Save all changes", style="Soft.TButton", command=save_all
+        ).pack(anchor="e", padx=16, pady=12)
+
+    def _bind_date_autofill(self, entry, variable):
+        def format_date(_event=None):
+            raw = entry.get()
+            cursor = entry.index(tk.INSERT)
+            digits_before_cursor = len(re.sub(r"\D", "", raw[:cursor]))
+            digits = re.sub(r"\D", "", raw)[:8]
+            if len(digits) > 6:
+                formatted = digits[:4] + "-" + digits[4:6] + "-" + digits[6:]
+            elif len(digits) > 4:
+                formatted = digits[:4] + "-" + digits[4:]
+            else:
+                formatted = digits
+            new_cursor = digits_before_cursor
+            if digits_before_cursor > 4:
+                new_cursor += 1
+            if digits_before_cursor > 6:
+                new_cursor += 1
+            if variable.get() != formatted:
+                variable.set(formatted)
+                entry.icursor(min(new_cursor, len(formatted)))
+
+        entry.bind("<KeyRelease>", format_date)
+        entry.bind("<<Paste>>", format_date, add="+")
 
     def _task_dialog(self, task=None):
         editing = task is not None
@@ -504,6 +650,8 @@ class StudentTaskTracker:
             else:
                 widget = ttk.Entry(panel, textvariable=variable, width=31)
             widget.grid(row=row, column=1, sticky="ew", pady=6)
+            if label == "Deadline (YYYY-MM-DD)":
+                self._bind_date_autofill(widget, variable)
 
         def save_dialog():
             values = (
@@ -528,23 +676,35 @@ class StudentTaskTracker:
 
     def delete_selected(self):
         try:
-            task_id = self._selected_id()
-            task = self.manager.find_task(task_id)
+            task_ids = self._selected_ids()
+            tasks = [self.manager.find_task(task_id) for task_id in task_ids]
         except ValueError as error:
             messagebox.showwarning("Selection", str(error), parent=self.window)
             return
-        if messagebox.askyesno(
-            "Delete task", f'Delete "{task["title"]}"?', parent=self.window
-        ):
-            self._perform_action(lambda: self.manager.delete_task(task_id))
+        prompt = (
+            f'Delete "{tasks[0]["title"]}"?'
+            if len(tasks) == 1
+            else f"Delete the {len(tasks)} selected tasks?"
+        )
+        if messagebox.askyesno("Delete tasks", prompt, parent=self.window):
+            self._perform_action(
+                lambda: [self.manager.delete_task(task_id) for task_id in task_ids]
+            )
 
     def toggle_selected(self):
         try:
-            task_id = self._selected_id()
+            task_ids = self._selected_ids()
         except ValueError as error:
             messagebox.showwarning("Selection", str(error), parent=self.window)
             return
-        self._perform_action(lambda: self.manager.toggle_completed(task_id))
+        selected = [self.manager.find_task(task_id) for task_id in task_ids]
+        mark_complete = not all(task["completed"] for task in selected)
+
+        def set_selected_status():
+            for task in selected:
+                task["completed"] = mark_complete
+
+        self._perform_action(set_selected_status)
 
     def fill_form(self, _event=None):
         # Selection stays in the table; edit opens a separate form window.
@@ -552,6 +712,8 @@ class StudentTaskTracker:
 
     def refresh(self):
         self.table.delete(*self.table.get_children())
+        existing_ids = {task["id"] for task in self.manager.tasks}
+        self.selected_task_ids.intersection_update(existing_ids)
 
         courses = sorted({task["course"] for task in self.manager.tasks if task["course"]})
         course_options = ("All courses", *courses)
@@ -594,12 +756,14 @@ class StudentTaskTracker:
                 "end",
                 iid=str(task["id"]),
                 values=(
+                    "☑" if task["id"] in self.selected_task_ids else "☐",
                     task["title"], task["course"], task["deadline"],
                     task["priority"], status,
                 ),
                 tags=(tag,) if tag else (),
             )
 
+        self.selection_count_var.set(f"Selected: {len(self.selected_task_ids)}")
         self._update_statistics(today)
         self._draw_priority_chart()
         self._update_upcoming(today)
@@ -710,14 +874,50 @@ def main():
     except (OSError, ValueError) as error:
         messagebox.showerror(
             "Loading Error",
-            f"Görevler yüklenemedi:\n{error}\n\n"
-            "Verileri korumak için uygulama kapanacak.",
+            f"Could not load tasks:\n{error}\n\n"
+            "The application will close to protect your data.",
             parent=window,
         )
         window.destroy()
         return
 
-    StudentTaskTracker(window, manager)
+    image_path = Path(__file__).with_name("quadra_splash.png")
+    try:
+        screen_width = window.winfo_screenwidth()
+        screen_height = window.winfo_screenheight()
+        window.attributes("-fullscreen", True)
+        window.configure(bg="#F8F5EC")
+        resized_image = Image.open(image_path).convert("RGB").resize(
+            (screen_width, screen_height), Image.Resampling.LANCZOS
+        )
+        splash_image = ImageTk.PhotoImage(resized_image, master=window)
+        window.splash_image = splash_image
+        tk.Label(window, image=splash_image, bd=0, bg="#F8F5EC").pack(
+            fill="both", expand=True
+        )
+        window.deiconify()
+        window.lift()
+        window.focus_force()
+        window.update_idletasks()
+    except (tk.TclError, OSError) as error:
+        print(f"Splash screen error: {type(error).__name__}: {error}")
+        for child in window.winfo_children():
+            child.destroy()
+        window.overrideredirect(False)
+        window.attributes("-fullscreen", False)
+        StudentTaskTracker(window, manager)
+        window.deiconify()
+    else:
+        def show_dashboard():
+            for child in window.winfo_children():
+                child.destroy()
+            window.overrideredirect(False)
+            window.attributes("-fullscreen", False)
+            StudentTaskTracker(window, manager)
+            window.deiconify()
+
+        window.after(1440, show_dashboard)
+
     window.mainloop()
 
 

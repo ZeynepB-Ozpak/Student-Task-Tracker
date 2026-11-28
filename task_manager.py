@@ -9,7 +9,7 @@ class TaskManager:
 
         for task in tasks if tasks is not None else []:
             if not isinstance(task, dict):
-                raise ValueError("Dosyada geçersiz bir görev var.")
+                raise ValueError("The file contains an invalid task record.")
 
             required = {
                 "id", "title", "course",
@@ -17,19 +17,19 @@ class TaskManager:
             }
 
             if not required.issubset(task):
-                raise ValueError("Dosyada eksik görev bilgileri var.")
+                raise ValueError("A task record is missing required fields.")
 
             if type(task["id"]) is not int or task["id"] < 1:
-                raise ValueError("Geçersiz görev ID değeri.")
+                raise ValueError("Invalid task ID.")
 
             if any(t["id"] == task["id"] for t in self.tasks):
-                raise ValueError("Tekrarlanan görev ID değeri.")
+                raise ValueError("Duplicate task ID.")
 
             if not isinstance(task["course"], str):
-                raise ValueError("Ders adı metin olmalı.")
+                raise ValueError("Course name must be text.")
 
             if type(task["completed"]) is not bool:
-                raise ValueError("Geçersiz tamamlanma durumu.")
+                raise ValueError("Invalid task completion status.")
 
             self.validate_task(
                 task["title"], task["deadline"], task["priority"]
@@ -38,10 +38,10 @@ class TaskManager:
 
     def validate_task(self, title, deadline, priority):
         if not isinstance(title, str) or not title.strip():
-            raise ValueError("Görev başlığı boş olamaz.")
+            raise ValueError("Task title cannot be empty.")
 
         if not isinstance(deadline, str):
-            raise ValueError("Tarih metin olarak girilmeli.")
+            raise ValueError("The deadline must be entered as text.")
 
         deadline = deadline.strip()
 
@@ -49,21 +49,21 @@ class TaskManager:
             parsed_date = datetime.strptime(deadline, "%Y-%m-%d")
         except ValueError:
             raise ValueError(
-                "Geçerli tarih girin. Örnek: 2026-11-10"
+                "Enter a valid date. Example: 2026-11-10"
             ) from None
 
         if parsed_date.strftime("%Y-%m-%d") != deadline:
-            raise ValueError("Tarih YYYY-MM-DD biçiminde olmalı.")
+            raise ValueError("Date must use the YYYY-MM-DD format.")
 
         if priority not in self.PRIORITIES:
-            raise ValueError("Öncelik High, Medium veya Low olmalı.")
+            raise ValueError("Priority must be High, Medium, or Low.")
 
     def find_task(self, task_id):
         for task in self.tasks:
             if task["id"] == task_id:
                 return task
 
-        raise ValueError("Görev bulunamadı.")
+        raise ValueError("Task not found.")
 
     def add_task(self, title, course, deadline, priority="Medium"):
         self.validate_task(title, deadline, priority)
