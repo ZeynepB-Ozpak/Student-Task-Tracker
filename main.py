@@ -28,9 +28,27 @@ class StudentTaskTracker:
         "green": "#547B69",
     }
 
+    DARK_COLORS = {
+        "wine": "#21151C",
+        "wine_light": "#39232F",
+        "beige": "#171318",
+        "cream": "#241C23",
+        "pink": "#563342",
+        "pink_light": "#3A2630",
+        "blue": "#293A46",
+        "blue_light": "#26333A",
+        "lavender": "#342A3C",
+        "text": "#F3EAF0",
+        "muted": "#B9AAB2",
+        "border": "#493640",
+        "red": "#E18A98",
+        "green": "#8DB8A0",
+    }
+
     def __init__(self, window, manager):
         self.window = window
         self.manager = manager
+        self.dark_mode = False
 
         self.window.title("QUADRA | Student Task Tracker")
         self.window.geometry("1180x760")
@@ -138,6 +156,90 @@ class StudentTaskTracker:
         )
         style.map("Blue.TButton", background=[("active", "#C5DCE8")])
 
+    def toggle_theme(self):
+        """Switch between the original light theme and the dark theme."""
+        old_colors = self.COLORS
+        self.dark_mode = not self.dark_mode
+        self.COLORS = self.DARK_COLORS.copy() if self.dark_mode else {
+            "wine": "#64263B",
+            "wine_light": "#7A354C",
+            "beige": "#F3EADF",
+            "cream": "#FFFBF5",
+            "pink": "#EBC6CF",
+            "pink_light": "#F8E9EC",
+            "blue": "#D8E9F2",
+            "blue_light": "#EEF5F8",
+            "lavender": "#E9E0F3",
+            "text": "#382C31",
+            "muted": "#786D70",
+            "border": "#E2D5CA",
+            "red": "#A13E4C",
+            "green": "#547B69",
+        }
+
+        # Also update the few decorative colors that are defined directly
+        # in the widgets rather than in the COLORS dictionary.
+        light_extra = {
+            "#F0DDE2": "#E4C8D0",
+            "#D9A6B3": "#49313B",
+            "#E3BBC3": "#44313A",
+            "#EBD1CD": "#403039",
+            "#F2E5D6": "#3B3032",
+            "#526D78": "#B6CBD4",
+            "#F0E8E2": "#352A30",
+            "#C9839A": "#A85D75",
+            "#9DBFD0": "#64869A",
+            "#C5DCE8": "#45606D",
+        }
+        dark_extra = {value: key for key, value in light_extra.items()}
+        color_map = {}
+        for key, old_value in old_colors.items():
+            color_map[old_value] = self.COLORS[key]
+        color_map.update(dark_extra if self.dark_mode else light_extra)
+
+        def recolor(widget):
+            options = {}
+            for option in (
+                "background", "bg", "foreground", "fg",
+                "activebackground", "activeforeground",
+                "highlightbackground", "highlightcolor",
+                "insertbackground", "selectbackground", "selectforeground",
+            ):
+                try:
+                    current = widget.cget(option)
+                    if current in color_map:
+                        options[option] = color_map[current]
+                except (tk.TclError, TypeError):
+                    pass
+            if options:
+                try:
+                    widget.configure(**options)
+                except tk.TclError:
+                    pass
+            for child in widget.winfo_children():
+                recolor(child)
+
+        recolor(self.window)
+        self.window.configure(bg=self.COLORS["beige"])
+        self._configure_style()
+
+        # Refresh the table's status colors and redraw the chart.
+        self.table.tag_configure(
+            "overdue",
+            background=self.COLORS["pink_light"],
+            foreground=self.COLORS["wine"],
+        )
+        self.table.tag_configure(
+            "completed",
+            background=self.COLORS["blue_light"],
+            foreground="#B6CBD4" if self.dark_mode else "#526D78",
+        )
+        self.theme_button.configure(
+            text="☀ Light Mode" if self.dark_mode else "🌙 Dark Mode"
+        )
+        self._draw_priority_chart()
+        self._update_upcoming(date.today().isoformat())
+
     def _build_interface(self):
         shell = tk.Frame(self.window, bg=self.COLORS["beige"])
         shell.pack(fill="both", expand=True)
@@ -215,6 +317,14 @@ class StudentTaskTracker:
             fg=self.COLORS["muted"],
             font=("Times New Roman", 10),
         ).pack(anchor="w", pady=(3, 0))
+
+        self.theme_button = ttk.Button(
+            header,
+            text="🌙 Dark Mode",
+            style="Soft.TButton",
+            command=self.toggle_theme,
+        )
+        self.theme_button.pack(side="right", padx=(0, 12), pady=3)
 
         tk.Label(
             header,
@@ -786,8 +896,8 @@ class StudentTaskTracker:
         width = max(canvas.winfo_width(), 220)
         rows = (
             ("High", self.COLORS["wine_light"]),
-            ("Medium", "#C9839A"),
-            ("Low", "#9DBFD0"),
+            ("Medium", "#A85D75" if self.dark_mode else "#C9839A"),
+            ("Low", "#64869A" if self.dark_mode else "#9DBFD0"),
         )
         counts = {
             priority: sum(
@@ -807,7 +917,7 @@ class StudentTaskTracker:
             )
             canvas.create_rectangle(
                 bar_x, y, bar_x + bar_width, y + 17,
-                fill="#F0E8E2", outline="",
+                fill="#352A30" if self.dark_mode else "#F0E8E2", outline="",
             )
             filled = bar_width * counts[label] / maximum if counts[label] else 0
             if filled:
