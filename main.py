@@ -8,6 +8,7 @@ from PIL import Image, ImageTk
 
 from storage import load_tasks, save_tasks
 from task_manager import TaskManager
+from class_schedule import ClassSchedule
 
 
 class StudentTaskTracker:
@@ -144,13 +145,14 @@ class StudentTaskTracker:
 
         self._build_sidebar(shell)
 
-        content = tk.Frame(shell, bg=self.COLORS["beige"], padx=24, pady=20)
+        self.content = content = tk.Frame(shell, bg=self.COLORS["beige"], padx=24, pady=20)
         content.pack(side="left", fill="both", expand=True)
 
         self._build_header(content)
         self._build_stat_cards(content)
         self._build_filters(content)
         self._build_main_panels(content)
+        self.schedule = ClassSchedule(shell, self.COLORS, self.window)
 
     def _build_sidebar(self, parent):
         sidebar = tk.Frame(parent, bg=self.COLORS["wine"], width=190)
@@ -176,6 +178,7 @@ class StudentTaskTracker:
         self._nav_button(sidebar, "All Tasks", "All")
         self._nav_button(sidebar, "Pending", "Pending")
         self._nav_button(sidebar, "Completed", "Completed")
+        self._nav_button(sidebar, "Class Schedule", "Schedule")
 
     def _nav_button(self, parent, text, status, selected=False):
         button = tk.Button(
@@ -430,6 +433,13 @@ class StudentTaskTracker:
         self.table.bind("<<TreeviewSelect>>", self.fill_form)
 
     def set_status(self, status):
+        if status == "Schedule":
+            self.content.pack_forget()
+            self.schedule.pack(side="left", fill="both", expand=True)
+            self.schedule.reload()
+            return
+        self.schedule.pack_forget()
+        self.content.pack(side="left", fill="both", expand=True)
         self.status_var.set(status)
         self.refresh()
 
