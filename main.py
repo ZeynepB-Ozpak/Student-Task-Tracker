@@ -2,9 +2,17 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from copy import deepcopy
 from datetime import date
+import calendar
 import re
 from pathlib import Path
-from PIL import Image, ImageTk
+
+try:
+    from PIL import Image, ImageTk
+    PIL_AVAILABLE = True
+except ImportError:
+    Image = None
+    ImageTk = None
+    PIL_AVAILABLE = False
 
 from storage import load_tasks, save_tasks
 from task_manager import TaskManager
@@ -28,6 +36,12 @@ class StudentTaskTracker:
         "green": "#547B69",
     }
 
+    MONTH_NAMES = (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+    DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
     def __init__(self, window, manager):
         self.window = window
         self.manager = manager
@@ -35,18 +49,22 @@ class StudentTaskTracker:
         self.window.title("QUADRA | Student Task Tracker")
         self.window.geometry("1180x760")
         self.window.minsize(980, 640)
-        try:
-            self.window.state("zoomed")
-        except tk.TclError:
-            self.window.attributes("-zoomed", True)
         self.window.configure(bg=self.COLORS["beige"])
 
+        today_obj = date.today()
         self.search_var = tk.StringVar()
         self.course_filter_var = tk.StringVar(value="All courses")
         self.status_var = tk.StringVar(value="All")
         self.sort_var = tk.StringVar(value="Deadline")
+        self.active_view = "list"  # "list" or "calendar"
+        self.calendar_mode = "year"  # "year" or "month"
+        self.cal_year = today_obj.year
+        self.cal_month = today_obj.month
+        self.hide_completed_var = tk.BooleanVar(value=False)
+
         self.selected_task_ids = set()
         self.selection_count_var = tk.StringVar(value="Selected: 0")
+        self.cal_title_var = tk.StringVar(value="")
         self.stat_vars = {
             "total": tk.StringVar(value="0"),
             "completed": tk.StringVar(value="0"),
@@ -172,12 +190,14 @@ class StudentTaskTracker:
             font=("Times New Roman", 10),
         ).pack(anchor="w", padx=23, pady=(0, 28))
 
-        self._nav_button(sidebar, "Dashboard", "All", selected=True)
-        self._nav_button(sidebar, "All Tasks", "All")
-        self._nav_button(sidebar, "Pending", "Pending")
-        self._nav_button(sidebar, "Completed", "Completed")
+        self.nav_buttons = []
+        self._nav_button(sidebar, "Dashboard", "All", "list", selected=True)
+        self._nav_button(sidebar, "All Tasks", "All", "list")
+        self._nav_button(sidebar, "Pending", "Pending", "list")
+        self._nav_button(sidebar, "Completed", "Completed", "list")
+        self._nav_button(sidebar, "Calendar", None, "calendar")
 
-    def _nav_button(self, parent, text, status, selected=False):
+    def _nav_button(self, parent, text, status, view, selected=False):
         button = tk.Button(
             parent,
             text=text,
@@ -191,9 +211,37 @@ class StudentTaskTracker:
             activebackground=self.COLORS["wine_light"],
             activeforeground="white",
             font=("Times New Roman", 10, "bold" if selected else "normal"),
-            command=lambda value=status: self.set_status(value),
+            command=lambda label=text, s=status, v=view: self.select_nav(label, s, v),
         )
         button.pack(fill="x", padx=10, pady=2)
+        self.nav_buttons.append((button, text, status, view))
+
+    def _highlight_nav(self, active_label):
+        for button, text, _status, _view in self.nav_buttons:
+            is_active = text == active_label
+            button.configure(
+                bg=self.COLORS["wine_light"] if is_active else self.COLORS["wine"],
+                fg="white" if is_active else "#F0DDE2",
+                font=("Times New Roman", 10, "bold" if is_active else "normal"),
+            )
+
+    def select_nav(self, label, status, view):
+        self._highlight_nav(label)
+        if status is not None:
+            self.status_var.set(status)
+        if view == "calendar":
+            self.calendar_mode = "year"
+        self.set_view(view)
+
+    def set_view(self, view):
+        self.active_view = view
+        if view == "calendar":
+            self.list_view_frame.grid_remove()
+            self.calendar_view_frame.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        else:
+            self.calendar_view_frame.grid_remove()
+            self.list_view_frame.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        self.refresh()
 
     def _build_header(self, parent):
         header = tk.Frame(parent, bg=self.COLORS["beige"])
@@ -317,8 +365,14 @@ class StudentTaskTracker:
         body.grid_columnconfigure(1, weight=2, uniform="panel")
         body.grid_rowconfigure(0, weight=1)
 
+        self.list_view_frame = tk.Frame(body, bg=self.COLORS["beige"])
+        self.list_view_frame.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        self.list_view_frame.grid_columnconfigure(0, weight=3, uniform="panel")
+        self.list_view_frame.grid_columnconfigure(1, weight=2, uniform="panel")
+        self.list_view_frame.grid_rowconfigure(0, weight=1)
+
         task_card = tk.Frame(
-            body,
+            self.list_view_frame,
             bg=self.COLORS["cream"],
             highlightbackground=self.COLORS["border"],
             highlightthickness=1,
@@ -382,7 +436,7 @@ class StudentTaskTracker:
             task_actions, textvariable=self.selection_count_var, style="Card.TLabel"
         ).pack(side="right", padx=(6, 2))
 
-        side = tk.Frame(body, bg=self.COLORS["beige"])
+        side = tk.Frame(self.list_view_frame, bg=self.COLORS["beige"])
         side.grid(row=0, column=1, sticky="nsew")
         side.grid_rowconfigure(1, weight=1)
         side.grid_columnconfigure(0, weight=1)
@@ -427,21 +481,110 @@ class StudentTaskTracker:
         self.upcoming_list = tk.Frame(upcoming_card, bg=self.COLORS["cream"])
         self.upcoming_list.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
-        self.table.bind("<<TreeviewSelect>>", self.fill_form)
+        self._build_calendar_view(body)
+
+    def _build_calendar_view(self, parent):
+        self.calendar_view_frame = tk.Frame(
+            parent,
+            bg=self.COLORS["cream"],
+            highlightbackground=self.COLORS["border"],
+            highlightthickness=1,
+        )
+        self.calendar_view_frame.grid_rowconfigure(1, weight=1)
+        self.calendar_view_frame.grid_columnconfigure(0, weight=1)
+
+        top_bar = tk.Frame(self.calendar_view_frame, bg=self.COLORS["cream"])
+        top_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
+
+        self.back_to_year_btn = ttk.Button(
+            top_bar, text="← All Months", style="Soft.TButton", command=self.show_year_grid
+        )
+
+        ttk.Button(
+            top_bar, text="<", width=3, style="Soft.TButton", command=self.prev_cal_period
+        ).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            top_bar, text=">", width=3, style="Soft.TButton", command=self.next_cal_period
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            top_bar, text="Today", style="Blue.TButton", command=self.go_to_today_calendar
+        ).pack(side="left", padx=(0, 10))
+
+        self.back_to_year_btn.pack(side="left", padx=(0, 10))
+
+        tk.Label(
+            top_bar,
+            textvariable=self.cal_title_var,
+            bg=self.COLORS["cream"],
+            fg=self.COLORS["wine"],
+            font=("Times New Roman", 12, "bold"),
+        ).pack(side="left")
+
+        tk.Checkbutton(
+            top_bar,
+            text="Hide completed",
+            variable=self.hide_completed_var,
+            bg=self.COLORS["cream"],
+            fg=self.COLORS["text"],
+            activebackground=self.COLORS["cream"],
+            selectcolor=self.COLORS["cream"],
+            font=("Times New Roman", 10),
+            command=self.refresh,
+        ).pack(side="right")
+
+        self.cal_body = tk.Frame(self.calendar_view_frame, bg=self.COLORS["cream"])
+        self.cal_body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self.cal_body.grid_rowconfigure(0, weight=1)
+        self.cal_body.grid_columnconfigure(0, weight=1)
+
+    def show_year_grid(self):
+        self.calendar_mode = "year"
+        self.refresh()
+
+    def open_month(self, year, month):
+        self.cal_year = year
+        self.cal_month = month
+        self.calendar_mode = "month"
+        self.refresh()
+
+    def prev_cal_period(self):
+        if self.calendar_mode == "year":
+            self.cal_year -= 1
+        elif self.cal_month == 1:
+            self.cal_month = 12
+            self.cal_year -= 1
+        else:
+            self.cal_month -= 1
+        self.refresh()
+
+    def next_cal_period(self):
+        if self.calendar_mode == "year":
+            self.cal_year += 1
+        elif self.cal_month == 12:
+            self.cal_month = 1
+            self.cal_year += 1
+        else:
+            self.cal_month += 1
+        self.refresh()
+
+    def go_to_today_calendar(self):
+        today_obj = date.today()
+        self.cal_year = today_obj.year
+        self.cal_month = today_obj.month
+        self.refresh()
 
     def set_status(self, status):
         self.status_var.set(status)
-        self.refresh()
-
-    def _selected_id(self):
-        selection = self.table.selection()
-        if not selection:
-            raise ValueError("Select a task from the list first.")
-        return int(selection[0])
+        if self.active_view != "list":
+            self.set_view("list")
+        else:
+            self.refresh()
 
     def _selected_ids(self):
-        selected = [task["id"] for task in self.manager.tasks
-                    if task["id"] in self.selected_task_ids]
+        selected = [
+            task["id"] for task in self.manager.tasks
+            if task["id"] in self.selected_task_ids
+        ]
         if not selected:
             raise ValueError("Select at least one task from the list first.")
         return selected
@@ -470,8 +613,8 @@ class StudentTaskTracker:
         self.refresh()
         return True
 
-    def add_task_dialog(self):
-        self._task_dialog()
+    def add_task_dialog(self, default_deadline=None):
+        self._task_dialog(default_deadline=default_deadline)
 
     def edit_selected(self):
         try:
@@ -496,7 +639,8 @@ class StudentTaskTracker:
         tk.Label(
             dialog,
             text="Edit each selected task, then save all changes",
-            bg=self.COLORS["beige"], fg=self.COLORS["wine"],
+            bg=self.COLORS["beige"],
+            fg=self.COLORS["wine"],
             font=("Times New Roman", 13, "bold"),
         ).pack(anchor="w", padx=16, pady=(14, 8))
 
@@ -519,13 +663,19 @@ class StudentTaskTracker:
         editors = []
         for row_index, task in enumerate(tasks):
             card = tk.Frame(
-                rows_frame, bg=self.COLORS["cream"], padx=10, pady=8,
-                highlightbackground=self.COLORS["border"], highlightthickness=1,
+                rows_frame,
+                bg=self.COLORS["cream"],
+                padx=10,
+                pady=8,
+                highlightbackground=self.COLORS["border"],
+                highlightthickness=1,
             )
             card.pack(fill="x", pady=(0, 8))
             tk.Label(
-                card, text=f'Task {row_index + 1}: {task["title"]}',
-                bg=self.COLORS["cream"], fg=self.COLORS["wine"],
+                card,
+                text=f'Task {row_index + 1}: {task["title"]}',
+                bg=self.COLORS["cream"],
+                fg=self.COLORS["wine"],
                 font=("Times New Roman", 10, "bold"),
             ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 5))
             values = {
@@ -535,17 +685,25 @@ class StudentTaskTracker:
                 "priority": tk.StringVar(value=task["priority"]),
             }
             for column, (key, label, width) in enumerate((
-                ("title", "Title", 22), ("course", "Course", 13),
-                ("deadline", "Deadline", 13), ("priority", "Priority", 11),
+                ("title", "Title", 22),
+                ("course", "Course", 13),
+                ("deadline", "Deadline", 13),
+                ("priority", "Priority", 11),
             )):
                 tk.Label(
-                    card, text=label, bg=self.COLORS["cream"],
-                    fg=self.COLORS["muted"], font=("Times New Roman", 8),
+                    card,
+                    text=label,
+                    bg=self.COLORS["cream"],
+                    fg=self.COLORS["muted"],
+                    font=("Times New Roman", 8),
                 ).grid(row=1, column=column, sticky="w", padx=(0, 6))
                 if key == "priority":
                     widget = ttk.Combobox(
-                        card, textvariable=values[key], values=TaskManager.PRIORITIES,
-                        state="readonly", width=width,
+                        card,
+                        textvariable=values[key],
+                        values=TaskManager.PRIORITIES,
+                        state="readonly",
+                        width=width,
                     )
                 else:
                     widget = ttk.Entry(card, textvariable=values[key], width=width)
@@ -559,8 +717,11 @@ class StudentTaskTracker:
             def update_tasks():
                 for task_id, values in editors:
                     self.manager.edit_task(
-                        task_id, values["title"].get(), values["course"].get(),
-                        values["deadline"].get(), values["priority"].get(),
+                        task_id,
+                        values["title"].get(),
+                        values["course"].get(),
+                        values["deadline"].get(),
+                        values["priority"].get(),
                     )
             if self._perform_action(update_tasks):
                 dialog.destroy()
@@ -593,7 +754,7 @@ class StudentTaskTracker:
         entry.bind("<KeyRelease>", format_date)
         entry.bind("<<Paste>>", format_date, add="+")
 
-    def _task_dialog(self, task=None):
+    def _task_dialog(self, task=None, default_deadline=None):
         editing = task is not None
         dialog = tk.Toplevel(self.window)
         dialog.title("Edit task" if editing else "Add task")
@@ -622,7 +783,8 @@ class StudentTaskTracker:
 
         title_var = tk.StringVar(value=task["title"] if editing else "")
         course_var = tk.StringVar(value=task["course"] if editing else "")
-        deadline_var = tk.StringVar(value=task["deadline"] if editing else "")
+        initial_deadline = task["deadline"] if editing else (default_deadline or "")
+        deadline_var = tk.StringVar(value=initial_deadline)
         priority_var = tk.StringVar(value=task["priority"] if editing else "Medium")
 
         fields = (
@@ -706,12 +868,41 @@ class StudentTaskTracker:
 
         self._perform_action(set_selected_status)
 
-    def fill_form(self, _event=None):
-        # Selection stays in the table; edit opens a separate form window.
-        return
+    def _toggle_single_task(self, task_id):
+        def toggle_one():
+            self.manager.toggle_completed(task_id)
+        self._perform_action(toggle_one)
+
+    def _filtered_tasks(self):
+        query = self.search_var.get().strip().casefold()
+        if query == "search tasks":
+            query = ""
+        course_filter = self.course_filter_var.get()
+        status_filter = self.status_var.get()
+        tasks = list(self.manager.tasks)
+
+        if query:
+            tasks = [
+                task for task in tasks
+                if query in task["title"].casefold() or query in task["course"].casefold()
+            ]
+        if course_filter != "All courses":
+            tasks = [task for task in tasks if task["course"] == course_filter]
+        if status_filter == "Pending":
+            tasks = [task for task in tasks if not task["completed"]]
+        elif status_filter == "Completed":
+            tasks = [task for task in tasks if task["completed"]]
+        if self.active_view == "calendar" and self.hide_completed_var.get():
+            tasks = [task for task in tasks if not task["completed"]]
+
+        priority_order = {"High": 0, "Medium": 1, "Low": 2}
+        if self.sort_var.get() == "Priority":
+            tasks.sort(key=lambda task: priority_order[task["priority"]])
+        else:
+            tasks.sort(key=lambda task: task["deadline"])
+        return tasks
 
     def refresh(self):
-        self.table.delete(*self.table.get_children())
         existing_ids = {task["id"] for task in self.manager.tasks}
         self.selected_task_ids.intersection_update(existing_ids)
 
@@ -721,52 +912,309 @@ class StudentTaskTracker:
         if self.course_filter_var.get() not in course_options:
             self.course_filter_var.set("All courses")
 
-        query = self.search_var.get().strip().casefold()
-        if query == "search tasks":
-            query = ""
-        course_filter = self.course_filter_var.get()
-        status_filter = self.status_var.get()
-        tasks = list(self.manager.tasks)
-
-        if query:
-            tasks = [task for task in tasks if query in task["title"].casefold()]
-        if course_filter != "All courses":
-            tasks = [task for task in tasks if task["course"] == course_filter]
-        if status_filter == "Pending":
-            tasks = [task for task in tasks if not task["completed"]]
-        elif status_filter == "Completed":
-            tasks = [task for task in tasks if task["completed"]]
-
-        priority_order = {"High": 0, "Medium": 1, "Low": 2}
-        if self.sort_var.get() == "Priority":
-            tasks.sort(key=lambda task: priority_order[task["priority"]])
-        else:
-            tasks.sort(key=lambda task: task["deadline"])
-
         today = date.today().isoformat()
-        for task in tasks:
-            if task["completed"]:
-                status, tag = "Completed", "completed"
-            elif task["deadline"] < today:
-                status, tag = "Pending", "overdue"
-            else:
-                status, tag = "Pending", ""
-            self.table.insert(
-                "",
-                "end",
-                iid=str(task["id"]),
-                values=(
-                    "☑" if task["id"] in self.selected_task_ids else "☐",
-                    task["title"], task["course"], task["deadline"],
-                    task["priority"], status,
-                ),
-                tags=(tag,) if tag else (),
+        tasks = self._filtered_tasks()
+
+        if self.active_view == "calendar":
+            self._render_calendar(tasks, today)
+        else:
+            self.table.delete(*self.table.get_children())
+            for task in tasks:
+                if task["completed"]:
+                    status, tag = "Completed", "completed"
+                elif task["deadline"] < today:
+                    status, tag = "Pending", "overdue"
+                else:
+                    status, tag = "Pending", ""
+                self.table.insert(
+                    "",
+                    "end",
+                    iid=str(task["id"]),
+                    values=(
+                        "☑" if task["id"] in self.selected_task_ids else "☐",
+                        task["title"],
+                        task["course"],
+                        task["deadline"],
+                        task["priority"],
+                        status,
+                    ),
+                    tags=(tag,) if tag else (),
+                )
+            self.selection_count_var.set(f"Selected: {len(self.selected_task_ids)}")
+            self._draw_priority_chart()
+            self._update_upcoming(today)
+
+        self._update_statistics(today)
+
+    def _render_calendar(self, tasks, today):
+        for child in self.cal_body.winfo_children():
+            child.destroy()
+
+        if self.calendar_mode == "year":
+            self.back_to_year_btn.pack_forget()
+            self.cal_title_var.set(f"{self.cal_year} — Months")
+            self._render_year_months(tasks, today)
+        else:
+            self.back_to_year_btn.pack(side="left", padx=(0, 10))
+            month_name = self.MONTH_NAMES[self.cal_month - 1]
+            self.cal_title_var.set(f"{month_name} {self.cal_year}")
+            self._render_month_days(tasks, today)
+
+    def _render_year_months(self, tasks, today):
+        grid = tk.Frame(self.cal_body, bg=self.COLORS["cream"])
+        grid.grid(row=0, column=0, sticky="nsew")
+
+        for r in range(3):
+            grid.grid_rowconfigure(r, weight=1, uniform="ym_row")
+        for c in range(4):
+            grid.grid_columnconfigure(c, weight=1, uniform="ym_col")
+
+        year_prefix = f"{self.cal_year:04d}-"
+        today_prefix = today[:7]
+
+        for month_idx in range(1, 13):
+            pos = month_idx - 1
+            row = pos // 4
+            col = pos % 4
+            month_prefix = f"{year_prefix}{month_idx:02d}"
+            month_tasks = [t for t in tasks if t["deadline"].startswith(month_prefix)]
+            pending_count = sum(1 for t in month_tasks if not t["completed"])
+            overdue_count = sum(
+                1 for t in month_tasks if not t["completed"] and t["deadline"] < today
+            )
+            is_current_month = month_prefix == today_prefix
+
+            card_bg = self.COLORS["blue_light"] if is_current_month else self.COLORS["beige"]
+            card = tk.Frame(
+                grid,
+                bg=card_bg,
+                highlightbackground=self.COLORS["wine"] if is_current_month else self.COLORS["border"],
+                highlightthickness=2 if is_current_month else 1,
+                padx=10,
+                pady=8,
+                cursor="hand2",
+            )
+            card.grid(
+                row=row,
+                column=col,
+                sticky="nsew",
+                padx=(0 if col == 0 else 4, 0 if col == 3 else 4),
+                pady=(0 if row == 0 else 4, 0 if row == 2 else 4),
             )
 
-        self.selection_count_var.set(f"Selected: {len(self.selected_task_ids)}")
-        self._update_statistics(today)
-        self._draw_priority_chart()
-        self._update_upcoming(today)
+            top = tk.Frame(card, bg=card_bg)
+            top.pack(fill="x")
+
+            m_title = tk.Label(
+                top,
+                text=self.MONTH_NAMES[pos],
+                bg=card_bg,
+                fg=self.COLORS["wine"],
+                font=("Times New Roman", 11, "bold"),
+                cursor="hand2",
+            )
+            m_title.pack(side="left")
+
+            count_lbl = tk.Label(
+                top,
+                text=f"{len(month_tasks)} tasks",
+                bg=card_bg,
+                fg=self.COLORS["muted"],
+                font=("Times New Roman", 8),
+                cursor="hand2",
+            )
+            count_lbl.pack(side="right")
+
+            info_text = f"Pending: {pending_count}"
+            if overdue_count:
+                info_text += f" · Overdue: {overdue_count}"
+            info_lbl = tk.Label(
+                card,
+                text=info_text,
+                bg=card_bg,
+                fg=self.COLORS["red"] if overdue_count else self.COLORS["text"],
+                font=("Times New Roman", 9),
+                anchor="w",
+                cursor="hand2",
+            )
+            info_lbl.pack(fill="x", pady=(4, 0))
+
+            widgets = [card, top, m_title, count_lbl, info_lbl]
+            if month_tasks:
+                sample = ", ".join(t["title"] for t in month_tasks[:2])
+                if len(month_tasks) > 2:
+                    sample += "..."
+                preview_lbl = tk.Label(
+                    card,
+                    text=sample,
+                    bg=card_bg,
+                    fg=self.COLORS["muted"],
+                    font=("Times New Roman", 8),
+                    anchor="w",
+                    cursor="hand2",
+                )
+                preview_lbl.pack(fill="x", pady=(2, 0))
+                widgets.append(preview_lbl)
+
+            for w in widgets:
+                w.bind(
+                    "<Button-1>",
+                    lambda _e, y=self.cal_year, m=month_idx: self.open_month(y, m),
+                )
+
+    def _render_month_days(self, tasks, today):
+        grid = tk.Frame(self.cal_body, bg=self.COLORS["cream"])
+        grid.grid(row=0, column=0, sticky="nsew")
+
+        for c in range(7):
+            grid.grid_columnconfigure(c, weight=1, uniform="md_col")
+            tk.Label(
+                grid,
+                text=self.DAY_NAMES[c],
+                bg=self.COLORS["pink"],
+                fg=self.COLORS["wine"],
+                font=("Times New Roman", 9, "bold"),
+                pady=4,
+            ).grid(
+                row=0,
+                column=c,
+                sticky="ew",
+                padx=(0 if c == 0 else 2, 0 if c == 6 else 2),
+                pady=(0, 4),
+            )
+
+        tasks_by_date = {}
+        for task in tasks:
+            tasks_by_date.setdefault(task["deadline"], []).append(task)
+
+        cal = calendar.Calendar(firstweekday=0)
+        weeks = cal.monthdatescalendar(self.cal_year, self.cal_month)
+
+        for row_idx, week_dates in enumerate(weeks, start=1):
+            grid.grid_rowconfigure(row_idx, weight=1, uniform="md_row")
+            for col_idx, day_obj in enumerate(week_dates):
+                in_month = day_obj.month == self.cal_month
+                day_iso = day_obj.isoformat()
+                is_today = day_iso == today
+
+                if not in_month:
+                    cell_bg = "#F7F2EC"
+                    border_col = self.COLORS["border"]
+                    thickness = 1
+                elif is_today:
+                    cell_bg = self.COLORS["blue_light"]
+                    border_col = self.COLORS["wine"]
+                    thickness = 2
+                else:
+                    cell_bg = self.COLORS["beige"]
+                    border_col = self.COLORS["border"]
+                    thickness = 1
+
+                cell = tk.Frame(
+                    grid,
+                    bg=cell_bg,
+                    highlightbackground=border_col,
+                    highlightthickness=thickness,
+                    padx=4,
+                    pady=3,
+                )
+                cell.grid(
+                    row=row_idx,
+                    column=col_idx,
+                    sticky="nsew",
+                    padx=(0 if col_idx == 0 else 2, 0 if col_idx == 6 else 2),
+                    pady=(0 if row_idx == len(weeks) else 2, 0),
+                )
+
+                top = tk.Frame(cell, bg=cell_bg)
+                top.pack(fill="x", pady=(0, 2))
+
+                tk.Label(
+                    top,
+                    text=str(day_obj.day),
+                    bg=cell_bg,
+                    fg=self.COLORS["wine"] if in_month else self.COLORS["muted"],
+                    font=("Times New Roman", 9, "bold" if in_month else "normal"),
+                ).pack(side="left")
+
+                tk.Button(
+                    top,
+                    text="+",
+                    width=2,
+                    relief="flat",
+                    bg=self.COLORS["pink"],
+                    fg=self.COLORS["wine"],
+                    activebackground=self.COLORS["blue"],
+                    font=("Times New Roman", 8, "bold"),
+                    command=lambda d=day_iso: self.add_task_dialog(default_deadline=d),
+                ).pack(side="right")
+
+                day_tasks = tasks_by_date.get(day_iso, [])
+                if not day_tasks and in_month:
+                    empty_lbl = tk.Label(
+                        cell,
+                        text="Click + to add",
+                        bg=cell_bg,
+                        fg=self.COLORS["muted"],
+                        font=("Times New Roman", 7),
+                        cursor="hand2",
+                    )
+                    empty_lbl.pack(anchor="w")
+                    empty_lbl.bind(
+                        "<Button-1>", lambda _e, d=day_iso: self.add_task_dialog(default_deadline=d)
+                    )
+                else:
+                    for task in day_tasks[:3]:
+                        overdue = (not task["completed"]) and (task["deadline"] < today)
+                        card_bg = (
+                            "#E3EEF3"
+                            if task["completed"]
+                            else (self.COLORS["pink_light"] if overdue else self.COLORS["cream"])
+                        )
+                        t_box = tk.Frame(
+                            cell,
+                            bg=card_bg,
+                            highlightbackground=self.COLORS["border"],
+                            highlightthickness=1,
+                            padx=3,
+                            pady=2,
+                        )
+                        t_box.pack(fill="x", pady=(0, 2))
+
+                        prefix = "✓ " if task["completed"] else ""
+                        t_lbl = tk.Label(
+                            t_box,
+                            text=f'{prefix}{task["title"]}',
+                            bg=card_bg,
+                            fg="#526D78" if task["completed"] else self.COLORS["text"],
+                            font=("Times New Roman", 8, "bold"),
+                            anchor="w",
+                            cursor="hand2",
+                        )
+                        t_lbl.pack(side="left", fill="x", expand=True)
+                        t_lbl.bind("<Button-1>", lambda _e, t=task: self._task_dialog(t))
+
+                        done_btn = tk.Button(
+                            t_box,
+                            text="↺" if task["completed"] else "✓",
+                            width=2,
+                            relief="flat",
+                            bg=card_bg,
+                            fg=self.COLORS["wine"],
+                            activebackground=self.COLORS["blue"],
+                            font=("Times New Roman", 7, "bold"),
+                            command=lambda tid=task["id"]: self._toggle_single_task(tid),
+                        )
+                        done_btn.pack(side="right")
+
+                    if len(day_tasks) > 3:
+                        tk.Label(
+                            cell,
+                            text=f"+{len(day_tasks) - 3} more",
+                            bg=cell_bg,
+                            fg=self.COLORS["muted"],
+                            font=("Times New Roman", 7),
+                        ).pack(anchor="w")
 
     def _update_statistics(self, today):
         total = len(self.manager.tasks)
@@ -802,12 +1250,20 @@ class StudentTaskTracker:
         for index, (label, color) in enumerate(rows):
             y = 20 + index * 37
             canvas.create_text(
-                2, y + 8, text=label, anchor="w", fill=self.COLORS["muted"],
+                2,
+                y + 8,
+                text=label,
+                anchor="w",
+                fill=self.COLORS["muted"],
                 font=("Times New Roman", 9),
             )
             canvas.create_rectangle(
-                bar_x, y, bar_x + bar_width, y + 17,
-                fill="#F0E8E2", outline="",
+                bar_x,
+                y,
+                bar_x + bar_width,
+                y + 17,
+                fill="#F0E8E2",
+                outline="",
             )
             filled = bar_width * counts[label] / maximum if counts[label] else 0
             if filled:
@@ -815,8 +1271,12 @@ class StudentTaskTracker:
                     bar_x, y, bar_x + filled, y + 17, fill=color, outline=""
                 )
             canvas.create_text(
-                bar_x + bar_width + 15, y + 8, text=str(counts[label]),
-                anchor="center", fill=self.COLORS["wine"], font=("Times New Roman", 9, "bold"),
+                bar_x + bar_width + 15,
+                y + 8,
+                text=str(counts[label]),
+                anchor="center",
+                fill=self.COLORS["wine"],
+                font=("Times New Roman", 9, "bold"),
             )
 
     def _update_upcoming(self, today):
@@ -881,43 +1341,42 @@ def main():
         window.destroy()
         return
 
-    image_path = Path(__file__).with_name("quadra_splash.png")
-    try:
-        screen_width = window.winfo_screenwidth()
-        screen_height = window.winfo_screenheight()
-        window.attributes("-fullscreen", True)
-        window.configure(bg="#F8F5EC")
-        resized_image = Image.open(image_path).convert("RGB").resize(
-            (screen_width, screen_height), Image.Resampling.LANCZOS
-        )
-        splash_image = ImageTk.PhotoImage(resized_image, master=window)
-        window.splash_image = splash_image
-        tk.Label(window, image=splash_image, bd=0, bg="#F8F5EC").pack(
-            fill="both", expand=True
-        )
-        window.deiconify()
-        window.lift()
-        window.focus_force()
-        window.update_idletasks()
-    except (tk.TclError, OSError) as error:
-        print(f"Splash screen error: {type(error).__name__}: {error}")
-        for child in window.winfo_children():
-            child.destroy()
-        window.overrideredirect(False)
-        window.attributes("-fullscreen", False)
-        StudentTaskTracker(window, manager)
-        window.deiconify()
-    else:
-        def show_dashboard():
+    image_path = Path(__file__).with_name("quadra_splash.jpg")
+    if PIL_AVAILABLE and image_path.exists():
+        try:
+            screen_width = window.winfo_screenwidth()
+            screen_height = window.winfo_screenheight()
+            window.attributes("-fullscreen", True)
+            window.configure(bg="#F8F5EC")
+            resized_image = Image.open(image_path).convert("RGB").resize(
+                (screen_width, screen_height), Image.Resampling.LANCZOS
+            )
+            splash_image = ImageTk.PhotoImage(resized_image, master=window)
+            window.splash_image = splash_image
+            tk.Label(window, image=splash_image, bd=0, bg="#F8F5EC").pack(
+                fill="both", expand=True
+            )
+            window.lift()
+            window.focus_force()
+
+            def show_dashboard():
+                for child in window.winfo_children():
+                    child.destroy()
+                window.attributes("-fullscreen", False)
+                window.geometry("1180x760")
+                StudentTaskTracker(window, manager)
+
+            window.after(1440, show_dashboard)
+            window.mainloop()
+            return
+        except (tk.TclError, OSError) as error:
+            print(f"Splash screen error: {type(error).__name__}: {error}")
             for child in window.winfo_children():
                 child.destroy()
-            window.overrideredirect(False)
             window.attributes("-fullscreen", False)
-            StudentTaskTracker(window, manager)
-            window.deiconify()
+            window.geometry("1180x760")
 
-        window.after(1440, show_dashboard)
-
+    StudentTaskTracker(window, manager)
     window.mainloop()
 
 
