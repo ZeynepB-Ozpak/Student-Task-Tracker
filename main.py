@@ -1,4 +1,5 @@
 import calendar
+from copy import deepcopy
 import shutil
 import tkinter as tk
 from datetime import date, datetime, timedelta
@@ -562,6 +563,7 @@ class QuadraAgenda:
             widget.grid(row=row, column=1, sticky="ew", pady=6)
         def save():
             values = [fields[key].get() for key in ("Title", "Course", "Deadline (YYYY-MM-DD)", "Priority", "Type")]
+            previous = deepcopy(self.manager.tasks)
             try:
                 if editing:
                     self.manager.edit_task(task["id"], *values)
@@ -569,6 +571,7 @@ class QuadraAgenda:
                     self.manager.add_task(*values)
                 save_tasks(self.manager.tasks)
             except (ValueError, OSError) as error:
+                self.manager.tasks = previous
                 _show_error(dialog, "Could not save", str(error))
                 return
             dialog.destroy()
@@ -869,8 +872,17 @@ class QuadraAgenda:
                     "start": fields["Start (HH:MM)"].get().strip(), "end": fields["End (HH:MM)"].get().strip(),
                     "location": fields["Room / Location"].get().strip()}
             try:
-                datetime.strptime(item["start"], "%H:%M")
-                datetime.strptime(item["end"], "%H:%M")
+                start = datetime.strptime(item["start"], "%H:%M")
+                end = datetime.strptime(item["end"], "%H:%M")
+                if end <= start:
+                    raise ValueError("End time must be after start time.")
+                for other_index, other in enumerate(self.settings["classes"]):
+                    if other_index == index or other["day"] != item["day"]:
+                        continue
+                    other_start = datetime.strptime(other["start"], "%H:%M")
+                    other_end = datetime.strptime(other["end"], "%H:%M")
+                    if start < other_end and other_start < end:
+                        raise ValueError("This class overlaps with " + other["course"] + ".")
                 if not item["course"]:
                     raise ValueError("Enter a course name.")
             except ValueError as error:
