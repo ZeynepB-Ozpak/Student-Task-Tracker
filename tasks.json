@@ -5,7 +5,11 @@
         "course": "swe304",
         "deadline": "2026-10-08",
         "priority": "High",
-        "completed": true
+        "completed": true,
+        "type": "Assignment",
+        "notes": "djdhdhdjdj",
+        "attachment": "attachments\\d2bee5b3_implement2.docx",
+        "reminders_sent": []
     },
     {
         "id": 3,
@@ -13,6 +17,10 @@
         "course": "swe488",
         "deadline": "2027-01-01",
         "priority": "Medium",
-        "completed": true
+        "completed": true,
+        "type": "Assignment",
+        "notes": "",
+        "attachment": "",
+        "reminders_sent": []
     }
 ]
