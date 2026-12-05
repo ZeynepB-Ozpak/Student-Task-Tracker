@@ -1,0 +1,13 @@
+{
+    "nickname": "",
+    "classes": [
+        {
+            "day": "Tuesday",
+            "course": "swe488",
+            "start": "09:30",
+            "end": "11:30",
+            "location": "eğitim"
+        }
+    ],
+    "dark_mode": false
+}
