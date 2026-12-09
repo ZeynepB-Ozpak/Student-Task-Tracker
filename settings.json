@@ -1,13 +1,5 @@
 {
-    "nickname": "tansu",
-    "classes": [
-        {
-            "day": "Tuesday",
-            "course": "swe488",
-            "start": "09:30",
-            "end": "11:30",
-            "location": "eğitim"
-        }
-    ],
+    "nickname": "",
+    "classes": [],
     "dark_mode": false
 }
